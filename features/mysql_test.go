@@ -51,11 +51,10 @@ func (s *MysqlTestSuite) TestExample() {
 		s.Assert().NoError(err)
 	}()
 
-	done := make(chan struct{})
+	done := make(chan error)
 	defer close(done)
 	s.Require().NoError(dmp.Dump(done, config.Tables{}, 4, false), "Failed to dump")
-
-	<-done
+	s.Require().NoError(<-done, "Failed to dump a table")
 
 	s.assertDatabaseAreTheSame(readDSN, dumpDSN)
 }

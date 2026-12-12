@@ -120,7 +120,7 @@ func RunSteal(opts *StealOptions) (err error) {
 
 	log.Info("Stealing...")
 
-	done := make(chan struct{})
+	done := make(chan error)
 	defer close(done)
 
 	start := time.Now()
@@ -128,7 +128,9 @@ func RunSteal(opts *StealOptions) (err error) {
 		return fmt.Errorf("error while dumping: %w", err)
 	}
 
-	<-done
+	if err := <-done; err != nil {
+		return fmt.Errorf("error while dumping: %w", err)
+	}
 	log.WithField("total_time", time.Since(start)).Info("Done!")
 
 	return nil

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -47,7 +48,7 @@ func New(rdr reader.Reader, dumper Dumper) dumper.Dumper {
 }
 
 // Dump executes the dump process.
-func (e *Engine) Dump(done chan<- struct{}, cfgTables config.Tables, concurrency int, dataOnly bool) error {
+func (e *Engine) Dump(done chan<- error, cfgTables config.Tables, concurrency int, dataOnly bool) error {
 	if !dataOnly {
 		if err := e.readAndDumpStructure(); err != nil {
 			return err
@@ -72,7 +73,7 @@ func (e *Engine) readAndDumpStructure() error {
 	return nil
 }
 
-func (e *Engine) readAndDumpTables(done chan<- struct{}, cfgTables config.Tables, concurrency int) error {
+func (e *Engine) readAndDumpTables(done chan<- error, cfgTables config.Tables, concurrency int) error {
 	tables, err := e.reader.GetTables()
 	if err != nil {
 		return fmt.Errorf("failed to read and dump tables: %w", err)
@@ -86,7 +87,16 @@ func (e *Engine) readAndDumpTables(done chan<- struct{}, cfgTables config.Tables
 	}
 
 	semChan := make(chan struct{}, concurrency)
-	var wg sync.WaitGroup
+	var (
+		wg       sync.WaitGroup
+		failedMu sync.Mutex
+		failed   []error
+	)
+	fail := func(err error) {
+		failedMu.Lock()
+		defer failedMu.Unlock()
+		failed = append(failed, err)
+	}
 	for _, tbl := range tables {
 		logger := log.WithField("table", tbl)
 		tableConfig := cfgTables.FindByName(tbl)
@@ -107,7 +117,9 @@ func (e *Engine) readAndDumpTables(done chan<- struct{}, cfgTables config.Tables
 		// Create read/write chanel
 		rowChan := make(chan database.Row)
 		semChan <- struct{}{}
-		wg.Add(1)
+		// The reader is waited on too: it can report an error after the
+		// dumper has already seen the closed channel and committed.
+		wg.Add(2)
 
 		go func(tableName string, rowChan <-chan database.Row, logger *log.Entry) {
 			defer wg.Done()
@@ -115,12 +127,16 @@ func (e *Engine) readAndDumpTables(done chan<- struct{}, cfgTables config.Tables
 
 			if err := e.DumpTable(tableName, rowChan); err != nil {
 				logger.WithError(err).Error("Failed to dump table")
+				fail(fmt.Errorf("failed to dump %s: %w", tableName, err))
 			}
 		}(tbl, rowChan, logger)
 
 		go func(tableName string, opts reader.ReadTableOpt, rowChan chan<- database.Row, logger *log.Entry) {
+			defer wg.Done()
+
 			if err := e.reader.ReadTable(tableName, rowChan, opts); err != nil {
 				logger.WithError(err).Error("Failed to read table")
+				fail(fmt.Errorf("failed to read %s: %w", tableName, err))
 			}
 		}(tbl, opts, rowChan, logger)
 	}
@@ -137,7 +153,7 @@ func (e *Engine) readAndDumpTables(done chan<- struct{}, cfgTables config.Tables
 			}
 		}
 
-		done <- struct{}{}
+		done <- errors.Join(failed...)
 	}()
 
 	return nil

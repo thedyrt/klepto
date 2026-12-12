@@ -52,13 +52,39 @@ func (s *PostgresTestSuite) TestExample() {
 	s.Require().NoError(err, "Unable to create dumper")
 	defer dmp.Close()
 
-	done := make(chan struct{})
+	done := make(chan error)
 	defer close(done)
 	s.Require().NoError(dmp.Dump(done, config.Tables{}, 4, false), "Failed to dump")
-
-	<-done
+	s.Require().NoError(<-done, "Failed to dump a table")
 
 	s.assertDatabaseAreTheSame(readDSN, dumpDSN)
+}
+
+func (s *PostgresTestSuite) TestReportsATableWhoseReadTimesOutPartway() {
+	readDSN := s.createDatabase("pg_slow_read")
+	dumpDSN := s.createDatabase("pg_slow_read_dump")
+
+	s.loadFixture(readDSN, "pg_slow_read.sql")
+
+	// Rows start arriving well within the timeout, but the filter makes the
+	// whole read take about 10 seconds.
+	rdr, err := reader.Connect(reader.ConnOpts{DSN: readDSN, Timeout: time.Second})
+	s.Require().NoError(err, "Unable to create reader")
+	defer rdr.Close()
+
+	dmp, err := dumper.NewDumper(dumper.ConnOpts{DSN: dumpDSN}, rdr)
+	s.Require().NoError(err, "Unable to create dumper")
+	defer dmp.Close()
+
+	tables := config.Tables{{
+		Name:   "slow_reads",
+		Filter: config.Filter{Match: "pg_sleep(0.002)::text = ''"},
+	}}
+
+	done := make(chan error)
+	defer close(done)
+	s.Require().NoError(dmp.Dump(done, tables, 4, false), "Failed to dump")
+	s.ErrorContains(<-done, "failed to read slow_reads")
 }
 
 func (s *PostgresTestSuite) SetupSuite() {
