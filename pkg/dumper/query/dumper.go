@@ -33,7 +33,7 @@ func NewDumper(output io.Writer, rdr reader.Reader) dumper.Dumper {
 }
 
 // Dump executes the dump stream process.
-func (d *textDumper) Dump(done chan<- struct{}, cfgTables config.Tables, concurrency int, dataOnly bool) error {
+func (d *textDumper) Dump(done chan<- error, cfgTables config.Tables, concurrency int, dataOnly bool) error {
 	tables, err := d.reader.GetTables()
 	if err != nil {
 		return fmt.Errorf("failed to get tables: %w", err)
@@ -49,7 +49,10 @@ func (d *textDumper) Dump(done chan<- struct{}, cfgTables config.Tables, concurr
 		}
 	}
 
-	var wg sync.WaitGroup
+	var (
+		wg     sync.WaitGroup
+		failed []error
+	)
 	for _, tbl := range tables {
 		var opts reader.ReadTableOpt
 		logger := log.WithField("table", tbl)
@@ -95,12 +98,13 @@ func (d *textDumper) Dump(done chan<- struct{}, cfgTables config.Tables, concurr
 
 		if err := d.reader.ReadTable(tbl, rowChan, opts); err != nil {
 			log.WithError(err).WithField("table", tbl).Error("error while reading table")
+			failed = append(failed, fmt.Errorf("failed to read %s: %w", tbl, err))
 		}
 	}
 
 	go func() {
 		wg.Wait()
-		done <- struct{}{}
+		done <- errors.Join(failed...)
 	}()
 
 	return nil

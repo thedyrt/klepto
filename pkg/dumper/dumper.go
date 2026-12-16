@@ -21,8 +21,9 @@ type (
 
 	// A Dumper writes a database's structure to the provided stream.
 	Dumper interface {
-		// Dump executes the dump process.
-		Dump(chan<- struct{}, config.Tables, int, bool) error
+		// Dump executes the dump process. Once every table has been dumped it
+		// sends the tables that failed to read or dump on the channel, or nil.
+		Dump(chan<- error, config.Tables, int, bool) error
 		// Close closes the dumper resources and releases them.
 		Close() error
 	}
